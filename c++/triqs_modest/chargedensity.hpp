@@ -32,16 +32,20 @@ namespace triqs::modest {
     auto n_nu       = *std::max_element(begin(n_nu_k), end(n_nu_k));
     auto N_nu_nup_k = nda::zeros<dcomplex>(n_k, n_sigma, n_nu, n_nu);
 
+    // Each rank fills the (k, σ) slots of its k-chunk; the other slots stay zero until the all_reduce.
+    mpi::communicator comm = {};
+
     // Matrix-valued H(k): direct N_ν × N_ν inversion fallback (no rank-reduction benefit).
     if (obe.H.matrix_valued) {
       auto glatt_at_k = detail::lattice_gf_at_k(obe, mu, Sigma_dynamic, Sigma_static);
-#pragma omp parallel for collapse(2) default(none) shared(n_k, n_sigma, obe, glatt_at_k, N_nu_nup_k, r_all)
-      for (auto k_idx : range(n_k)) {
+#pragma omp parallel for collapse(2) default(none) shared(comm, n_k, n_sigma, obe, glatt_at_k, N_nu_nup_k, r_all)
+      for (auto k_idx : mpi::chunk(range(n_k), comm)) {
         for (auto sigma : range(n_sigma)) {
           auto r_window                                = nda::range(0, obe.H.N_nu(sigma, k_idx));
           N_nu_nup_k(k_idx, sigma, r_window, r_window) = density(glatt_at_k(k_idx, sigma));
         }
       }
+      N_nu_nup_k = mpi::all_reduce(N_nu_nup_k, comm);
       return N_nu_nup_k;
     }
 
@@ -55,8 +59,8 @@ namespace triqs::modest {
     auto Sa_per_sigma =
        range(n_sigma) | stdv::transform([&](long sigma) { return detail::compute_sigma_active(Sigma_total, active, sigma); }) | tl::to<std::vector>();
 
-#pragma omp parallel for collapse(2) default(none) shared(n_k, n_sigma, mesh, omegas, obe, mu, active, Sa_per_sigma, N_nu_nup_k, r_all)
-    for (auto k_idx : range(n_k)) {
+#pragma omp parallel for collapse(2) default(none) shared(comm, n_k, n_sigma, mesh, omegas, obe, mu, active, Sa_per_sigma, N_nu_nup_k, r_all)
+    for (auto k_idx : mpi::chunk(range(n_k), comm)) {
       for (auto sigma : range(n_sigma)) {
         auto N_nu_k = obe.H.N_nu(sigma, k_idx);
         auto Hk     = obe.H.H(sigma, k_idx);
@@ -99,6 +103,7 @@ namespace triqs::modest {
       }
     }
 
+    N_nu_nup_k = mpi::all_reduce(N_nu_nup_k, comm);
     return N_nu_nup_k;
   }
 
