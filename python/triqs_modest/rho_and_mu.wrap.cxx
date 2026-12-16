@@ -163,7 +163,22 @@ static const auto _c2py_doc_72b9059b = _c2py_fun_72b9059b.doc(
 
 ------
 
-[3, 4] Compute the density of the lattice Green's function with a self-energy using Woodbury.
+[3, 4] Compute the density of the lattice Green's function with a self-energy.
+
+With the static band Hamiltonian :math:`H^\infty_k = H_k + P_k^\dagger \Sigma_\mathrm{static} P_k`
+(eigenvalues :math:`e_{kj}`) and :math:`G^\infty_k(i\omega_n) = (i\omega_n + \mu - H^\infty_k)^{-1}`,
+
+.. math::
+
+   n = \sum_{k\sigma} w_k \Big[ \sum_j f(\beta(e_{kj} - \mu))
+   + \frac{1}{\beta} \sum_n \mathrm{tr}\big( G_k(i\omega_n) - G^\infty_k(i\omega_n) \big) \Big],
+
+the trace of charge_density_correction. The Fermi part is exact for every band (a Matsubara sum of :math:`G_k` is
+wrong for bands beyond the mesh cutoff); the remainder decays as :math:`1/\omega^3`, is summed without tail fit
+(detail::matsubara_sum_of_remainder) and vanishes for :math:`\Sigma_\mathrm{dynamic} \equiv 0`, where it is skipped.
+For a diagonal :math:`H_k`, :math:`\mathrm{tr}(G_k - G^0_k)` with :math:`G^0_k = (i\omega_n + \mu - \varepsilon_k)^{-1}`
+is the rank-reduced Woodbury trace :math:`\mathrm{tr}(K\, Q M_0^{-2} Q^\dagger)` of Σ_total, and
+:math:`\mathrm{tr}(G^0_k - G^\infty_k) = \sum_\nu (i\omega_n + \mu - \varepsilon_{k\nu})^{-1} - \sum_j (i\omega_n + \mu - e_{kj})^{-1}`.
 
 ------
 
@@ -296,9 +311,32 @@ Returns
     c2py::python_typename<triqs::gfs::gf<triqs::mesh::dlr_imfreq, triqs::gfs::tensor_valued<1>>>()});
 static const auto _c2py_doc_7ce29cd5 = _c2py_fun_7ce29cd5.doc(
    R"DOC(
-Compute force contributions from the lattice Green's function with a self-energy using Woodbury.
+Compute force contributions from the lattice Green's function with a self-energy.
 
-Computes the correction term to forces (no Kohn-Sham term included).
+Computes the correction term to forces (no Kohn-Sham term included): for each projector derivative δ,
+:math:`F_\delta = -\partial_\delta \Omega` at fixed ε, Σ and μ, with :math:`\Omega = -\frac{1}{\beta} \sum_n
+\mathrm{Tr} \ln(-G^{-1})`, i.e. with :math:`V_\delta(i\omega) = \delta P_\delta^\dagger \Sigma(i\omega) P + P^\dagger \Sigma(i\omega) \delta P_\delta`,
+:math:`\Sigma = \Sigma_\mathrm{dynamic} + \Sigma_\mathrm{static}`,
+
+.. math::
+
+   F_\delta = -\sum_{k\sigma} w_k \frac{1}{\beta} \sum_n \mathrm{tr}\big( G_k(i\omega_n) V_\delta(i\omega_n) \big).
+
+The static part is exact: with :math:`H^\infty_k = \varepsilon_k + P_k^\dagger \Sigma_\mathrm{static} P_k = U \mathrm{diag}(e) U^\dagger`,
+:math:`V^\infty_\delta = V_\delta|_{\Sigma_\mathrm{dynamic} = 0}` and :math:`v_{\delta j} = (U^\dagger V^\infty_\delta U)_{jj}`,
+
+.. math::
+
+   F_\delta = -\sum_{k\sigma} w_k \Big[ \sum_j f(\beta(e_j - \mu))\, v_{\delta j}
+   + \frac{1}{\beta} \sum_n \Big( \mathrm{tr}(G_k V_\delta)(i\omega_n) - \sum_j \frac{v_{\delta j}}{i\omega_n + \mu - e_j} \Big) \Big],
+
+where the first term is :math:`-\partial_\delta \Omega` of the Hartree-Fock grand potential
+:math:`-\frac{1}{\beta} \sum_j \ln(1 + e^{-\beta(e_j - \mu)})` and the remainder (force_contribution_k_sigma minus its
+static counterpart) is summed without tail fit (detail::matsubara_sum_of_remainder) and skipped for
+:math:`\Sigma_\mathrm{dynamic} \equiv 0`. With :math:`\Sigma_\mathrm{dynamic} \approx \Sigma_1 / i\omega`, the remainder decays as
+:math:`1/\omega^3` when :math:`\delta P P^\dagger + P \delta P^\dagger = 0` (orthonormal projectors); otherwise
+:math:`\mathrm{tr}(G\, \delta(P^\dagger \Sigma_\mathrm{dynamic} P))` adds :math:`\mathrm{tr}[\Sigma_1 \delta(P P^\dagger)] / (i\omega)^2` and the
+plain sum converges as 1/n_iw.
 
 Parameters
 ----------
@@ -309,7 +347,7 @@ mu : {par_1}
 Sigma_dynamic : {par_2}
    Dynamic part of the embedded self-energy.
 Sigma_static : {par_3}
-   Static part of the embedded self-energy.
+   Static part of the embedded self-energy (Hermitian).
 
 Returns
 -------

@@ -100,7 +100,13 @@ namespace triqs::modest {
 
   //-------------------------------------------------------------------------------------------
   /**
-   * @brief Compute force contributions from the lattice Green's function with a self-energy using Woodbury.
+   * @brief Compute force contributions from the lattice Green's function with a self-energy, splitting off the static Σ.
+   *
+   * Per δ, with V_δ(iω) = δP_δ† Σ(iω) P + P† Σ(iω) δP_δ, Σ = Σ_dynamic + Σ_static, V∞_δ = V_δ at Σ_dynamic = 0 and
+   * H∞ = diag(ε) + P† Σ_static P = U diag(e) U†:
+   *   F_δ = −Σ_{k,σ} w_k [ Σ_j f(β(e_j − μ)) v_δj + (1/β) Σ_n ( tr(G V_δ)(iω_n) − Σ_j v_δj / (iω_n + μ − e_j) ) ],
+   *   v_δj = (U† V∞_δ U)_jj,
+   * where tr(G V_δ) is force_contribution_k_sigma; the remainder is skipped for Σ_dynamic ≡ 0.
    */
   template <typename Mesh>
   nda::array<double, 1> forces(one_body_elements_on_grid const &obe, double mu,
@@ -118,32 +124,77 @@ namespace triqs::modest {
     auto n_sigma     = Sigma_dynamic.size2();
     auto n_k         = obe.H.n_k();
     auto const &mesh = Sigma_dynamic(0, 0).mesh();
+    detail::require_full_matsubara_mesh(mesh, "forces");
+    double beta      = mesh.beta();
+    auto omegas      = mesh | tl::to<std::vector<dcomplex>>();
+    auto decomp      = get_struct(Sigma_dynamic).dims(r_all, 0) | tl::to<std::vector>();
+    bool dynamic     = detail::detect_active_subspace(Sigma_dynamic, decomp).rank > 0;
 
-    // Accumulate the frequency-resolved force contribution  Σ_{k,σ} w_k · contrib(δ, n)  into a single
-    // gf with target shape (n_delta,) via the declared OMP gf reduction, then combine across MPI ranks.
-    auto force_gf          = gf<Mesh, tensor_valued<1>>{mesh, {n_delta}};
+    // fermi_k(k, σ, δ) = w_k Σ_j f(β(e_j − μ)) v_δj, filled per (k, σ) slot and summed in (k, σ) order after the all_reduce
+    // (independent of the rank and thread counts); remainder(n, δ) = Σ_{k,σ} w_k [tr(G V_δ) − Σ_j v_δj / (iω_n + μ − e_j)],
+    // summed by the declared OMP reduction, then over the MPI ranks.
+    auto fermi_k           = nda::zeros<dcomplex>(n_k, n_sigma, n_delta);
+    auto remainder         = gf<Mesh, tensor_valued<1>>{mesh, {n_delta}};
     mpi::communicator comm = {}; // for now using default comm in MPI
 
-#pragma omp parallel for collapse(2) reduction(gf_sum : force_gf) default(none)                                                                      \
-   shared(n_k, comm, n_sigma, obe, mu, Sigma_dynamic, Sigma_static)
+#pragma omp parallel for collapse(2) reduction(gf_sum : remainder) default(none)                                                                    \
+   shared(n_k, comm, n_sigma, n_delta, obe, mu, beta, omegas, decomp, dynamic, Sigma_dynamic, Sigma_static, r_all, fermi_k)
     for (auto k_idx : mpi::chunk(range(n_k), comm)) {
       for (auto sigma : range(n_sigma)) {
-        // Force contribution for this (k, σ) as a gf with target shape (n_delta,).
-        force_gf += obe.H.k_weights(k_idx) * force_contribution_k_sigma(obe, mu, k_idx, sigma, Sigma_dynamic, Sigma_static);
+        auto w_k     = obe.H.k_weights(k_idx);
+        auto N_nu_k  = obe.H.N_nu(sigma, k_idx);
+        auto P_full  = obe.P.P(sigma, k_idx);
+        auto delta_P = *obe.P.delta_P(sigma, k_idx); // [n_delta, M, N_ν]
+
+        // 1. H∞ = diag(ε_k) + P† Σ_static P = U diag(e) U†
+        auto [e, U] = nda::linalg::eigh(detail::static_band_hamiltonian(obe, Sigma_static, decomp, k_idx, sigma, true));
+
+        // 2. v_δj = Σ_α [ (δP_α U)† Σ_static,α (P_α U) + (P_α U)† Σ_static,α (δP_α U) ]_jj
+        auto v = nda::matrix<dcomplex>(nda::zeros<dcomplex>(n_delta, N_nu_k));
+        for (auto &&[alpha, R] : enumerated_sub_slices(decomp)) {
+          auto const &S_alpha = Sigma_static(alpha, sigma);
+          auto A              = nda::matrix<dcomplex>{P_full(R, r_all) * U};
+          auto SA             = nda::matrix<dcomplex>{S_alpha * A};
+          for (auto delta_i : range(n_delta)) {
+            auto B  = nda::matrix<dcomplex>{nda::matrix_const_view<dcomplex>{delta_P(delta_i, R, r_all)} * U};
+            auto SB = nda::matrix<dcomplex>{S_alpha * B};
+            for (auto a : range(A.extent(0)))
+              for (auto j : range(N_nu_k)) v(delta_i, j) += conj(B(a, j)) * SA(a, j) + conj(A(a, j)) * SB(a, j);
+          }
+        }
+
+        // 3. fermi_k(k, σ, δ) = w_k Σ_j f(β(e_j − μ)) v_δj
+        for (auto delta_i : range(n_delta))
+          for (auto j : range(N_nu_k)) fermi_k(k_idx, sigma, delta_i) += w_k * detail::fermi(beta * (e(j) - mu)) * v(delta_i, j);
+
+        if (!dynamic) continue;
+
+        // 4. remainder(n, δ) += w_k [ tr(G V_δ)(iω_n) − Σ_j D(n, j) v_δj ],  D(n, j) = 1/(iω_n + μ − e_j)
+        auto contrib = force_contribution_k_sigma(obe, mu, k_idx, sigma, Sigma_dynamic, Sigma_static);
+        auto D       = nda::matrix<dcomplex>(long(omegas.size()), N_nu_k);
+        for (long n = 0; n < long(omegas.size()); ++n)
+          for (auto j : range(N_nu_k)) D(n, j) = 1.0 / (omegas[n] + mu - e(j));
+        auto D_v = nda::matrix<dcomplex>{D * transpose(v)}; // (n_ω, n_δ)
+        for (long n = 0; n < long(omegas.size()); ++n)
+          for (auto delta_i : range(n_delta)) remainder.data()(n, delta_i) += w_k * (contrib.data()(n, delta_i) - D_v(n, delta_i));
       }
     }
-    force_gf = mpi::all_reduce(force_gf);
+    fermi_k = mpi::all_reduce(fermi_k, comm);
+    if (dynamic) remainder = mpi::all_reduce(remainder, comm);
 
-    // Per δ: forces = −dF/dτ = −density(G_δ), where G_δ.data = force_gf.data(·, δ).
-    // density() has no gf<imfreq, tensor_valued<1>> overload (only scalar/matrix), so we cannot call it
-    // directly on force_gf; instead copy each δ-slice into a scalar_valued gf and take its density.
+    // 5. F_δ = −Re[ Σ_{k,σ} fermi_k(k, σ, δ) + (1/β) Σ_n remainder(n, δ) ]
     auto result = nda::zeros<double>(n_delta);
     for (auto delta_i : range(n_delta)) {
-      auto g          = gf<Mesh, scalar_valued>{mesh};
-      g.data()        = force_gf.data()(r_all, delta_i);
-      result(delta_i) = -real(density(g));
+      dcomplex total = 0;
+      for (auto k_idx : range(n_k))
+        for (auto sigma : range(n_sigma)) total += fermi_k(k_idx, sigma, delta_i);
+      if (dynamic) {
+        auto g   = gf<Mesh, scalar_valued>{mesh};
+        g.data() = remainder.data()(r_all, delta_i);
+        total += detail::matsubara_sum_of_remainder(g);
+      }
+      result(delta_i) = -real(total);
     }
-
     return result;
   }
 

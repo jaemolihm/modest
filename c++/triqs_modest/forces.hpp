@@ -72,15 +72,30 @@ namespace triqs::modest {
   //-------------------------------------------------------------------------------------------
   /**
    * @ingroup forces
-   * @brief Compute force contributions from the lattice Green's function with a self-energy using Woodbury.
+   * @brief Compute force contributions from the lattice Green's function with a self-energy.
    *
-   * Computes the correction term to forces (no Kohn-Sham term included).
+   * Computes the correction term to forces (no Kohn-Sham term included): for each projector derivative δ,
+   * \f$ F_\delta = -\partial_\delta \Omega \f$ at fixed ε, Σ and μ, with \f$ \Omega = -\frac{1}{\beta} \sum_n
+   * \mathrm{Tr} \ln(-G^{-1}) \f$, i.e. with \f$ V_\delta(i\omega) = \delta P_\delta^\dagger \Sigma(i\omega) P + P^\dagger \Sigma(i\omega) \delta P_\delta \f$,
+   * \f$ \Sigma = \Sigma_\mathrm{dynamic} + \Sigma_\mathrm{static} \f$,
+   * \f[ F_\delta = -\sum_{k\sigma} w_k \frac{1}{\beta} \sum_n \mathrm{tr}\big( G_k(i\omega_n) V_\delta(i\omega_n) \big). \f]
+   * The static part is exact: with \f$ H^\infty_k = \varepsilon_k + P_k^\dagger \Sigma_\mathrm{static} P_k = U \mathrm{diag}(e) U^\dagger \f$,
+   * \f$ V^\infty_\delta = V_\delta|_{\Sigma_\mathrm{dynamic} = 0} \f$ and \f$ v_{\delta j} = (U^\dagger V^\infty_\delta U)_{jj} \f$,
+   * \f[ F_\delta = -\sum_{k\sigma} w_k \Big[ \sum_j f(\beta(e_j - \mu))\, v_{\delta j}
+   *     + \frac{1}{\beta} \sum_n \Big( \mathrm{tr}(G_k V_\delta)(i\omega_n) - \sum_j \frac{v_{\delta j}}{i\omega_n + \mu - e_j} \Big) \Big], \f]
+   * where the first term is \f$ -\partial_\delta \Omega \f$ of the Hartree-Fock grand potential
+   * \f$ -\frac{1}{\beta} \sum_j \ln(1 + e^{-\beta(e_j - \mu)}) \f$ and the remainder (force_contribution_k_sigma minus its
+   * static counterpart) is summed without tail fit (detail::matsubara_sum_of_remainder) and skipped for
+   * \f$ \Sigma_\mathrm{dynamic} \equiv 0 \f$. With \f$ \Sigma_\mathrm{dynamic} \approx \Sigma_1 / i\omega \f$, the remainder decays as
+   * \f$ 1/\omega^3 \f$ when \f$ \delta P P^\dagger + P \delta P^\dagger = 0 \f$ (orthonormal projectors); otherwise
+   * \f$ \mathrm{tr}(G\, \delta(P^\dagger \Sigma_\mathrm{dynamic} P)) \f$ adds \f$ \mathrm{tr}[\Sigma_1 \delta(P P^\dagger)] / (i\omega)^2 \f$ and the
+   * plain sum converges as 1/n_iw.
    *
    * @tparam Mesh The mesh type.
    * @param obe One-body elements (must contain delta_P projector derivatives).
    * @param mu Chemical potential.
    * @param Sigma_dynamic Dynamic part of the embedded self-energy.
-   * @param Sigma_static Static part of the embedded self-energy.
+   * @param Sigma_static Static part of the embedded self-energy (Hermitian).
    * @return Force contributions as array of size [n_delta] where n_delta = n_atoms * 3.
    */
   template <typename Mesh>
