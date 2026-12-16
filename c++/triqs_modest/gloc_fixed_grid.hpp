@@ -173,9 +173,10 @@ namespace triqs::modest {
     auto Delta     = block_gf{mesh, gf_struct};
     auto n_blocks  = gf_struct.size();
     for (auto bl : range(n_blocks)) {
+      auto Gloc_inverse = inverse(Gloc[bl]);
       for (auto &&[n, w] : enumerate(mesh))
         Delta[bl].data()(n, r_all, r_all) =
-           (w - epsilon_levels[bl] - inverse(Gloc[bl]).data()(n, r_all, r_all) - (Sigma_dynamic[bl].data()(n, r_all, r_all) + Sigma_static[bl]));
+           (w - epsilon_levels[bl] - Gloc_inverse.data()(n, r_all, r_all) - (Sigma_dynamic[bl].data()(n, r_all, r_all) + Sigma_static[bl]));
     }
     return Delta;
   }
