@@ -7,6 +7,7 @@ endforeach()
 # List of all tests
 set(all_tests
   optics_prefactors_test
+  obe_delta_P_k_test
 )
 
 foreach(test ${all_tests})
