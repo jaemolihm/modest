@@ -1,54 +1,4 @@
-#include "./common.hpp"
-#include "triqs_modest/chargedensity.hpp"
-
-// SrVO3 t2g fixture (bands within −7.3 … 9.9 eV), β = 40: the mesh of n_iw frequencies reaches ω_max = π (2 n_iw) / β
-// (≈ 161 eV for n_iw = 1025).
-struct charge_update_case {
-  one_body_elements_on_grid obe;
-  block2_gf<imfreq, matrix_valued> Sigma_dynamic;
-  nda::array<nda::matrix<dcomplex>, 2> Sigma_static;
-};
-
-// Embedded Σ of the SrVO3 t2g fixture.  with_static: Σ_static(α, σ) = (0.4 ± 0.2) I + Hermitian off-diagonal part;
-// with_dynamic: Σ_dynamic(α, σ)(iω)_mm = a_m / (iω − b_m) with a_m = 0.3 + 0.1 m, b_m = 0.5 (−1)^(m+σ).
-charge_update_case make_charge_update_case(bool with_static, bool with_dynamic, long n_iw = 1025) {
-  auto [target_density, obe] = one_body_elements_from_dft_converter("ref_data/SrVO3-cubic-t2g.ref.h5");
-  auto E                     = make_embedding(obe.C_space);
-  auto const mesh            = mesh::imfreq{40.0, statistic_enum::Fermion, n_iw};
-  auto Sigma_imps            = E.make_zero_imp_self_energies(mesh);
-  auto Sigma_imp_dynamic     = Sigma_imps | stdv::transform([](auto &x) { return x.first; }) | tl::to<std::vector>();
-  auto Sigma_imp_static      = Sigma_imps | stdv::transform([](auto &x) { return x.second; }) | tl::to<std::vector>();
-  auto [Sigma_dynamic, Sigma_static] = E.embed(Sigma_imp_dynamic, Sigma_imp_static);
-
-  for (auto alpha : range(Sigma_dynamic.size1())) {
-    for (auto sigma : range(Sigma_dynamic.size2())) {
-      auto &S_stat = Sigma_static(alpha, sigma);
-      long m_dim   = S_stat.extent(0);
-      if (with_static) {
-        for (auto m : range(m_dim)) {
-          S_stat(m, m) = 0.4 + (sigma == 0 ? 0.2 : -0.2);
-          for (auto mp : range(m + 1, m_dim)) {
-            S_stat(m, mp) = dcomplex{0.05 * (m + 1), 0.03 * (mp - m)};
-            S_stat(mp, m) = std::conj(S_stat(m, mp));
-          }
-        }
-      }
-      if (with_dynamic) {
-        for (auto &&[n, iw] : enumerate(mesh))
-          for (auto m : range(m_dim)) Sigma_dynamic(alpha, sigma).data()(n, m, m) = (0.3 + 0.1 * m) / (dcomplex(iw) - 0.5 * ((m + sigma) % 2 == 0 ? 1 : -1));
-      }
-    }
-  }
-  return {std::move(obe), std::move(Sigma_dynamic), std::move(Sigma_static)};
-}
-
-// Σ_k w_k Σ_σ Tr N_k(σ)
-double total_charge(one_body_elements_on_grid const &obe, nda::array<dcomplex, 4> const &N) {
-  double n_total = 0;
-  for (auto k_idx : range(obe.H.n_k()))
-    for (auto sigma : range(N.extent(1))) n_total += obe.H.k_weights(k_idx) * real(nda::trace(nda::matrix<dcomplex>{N(k_idx, sigma, r_all, r_all)}));
-  return n_total;
-}
+#include "./charge_update_case.hpp"
 
 // Reference N_k = diag f(β (ε − μ)) + density(G_k − G0_k) with G0_k(iω) = diag 1/(iω + μ − ε) (the bare bands by the
 // Fermi function, the Σ part by TRIQS density() with tail fit, as density() does for the trace): max |N − N_ref| over k, σ.
@@ -71,7 +21,7 @@ double max_diff_to_bare_subtracted_density(charge_update_case const &c, double m
 }
 
 // Σ = 0: N_k = diag f(β (ε − μ)) for every band, also with all bands beyond the mesh cutoff (μ = −300 eV puts
-// ε − μ ≈ 300 eV > ω_max ≈ 161 eV, where a Matsubara sum of G_k gives ≈ −0.08 per band instead of 0).
+// ε − μ ≈ 300 eV > ω_max ≈ 161 eV, where TRIQS density() of G_k gives ≈ −0.21 per band instead of 0).
 TEST(charge_update, zero_sigma_fermi_function) { // NOLINT
   auto c = make_charge_update_case(false, false);
   for (double mu : {-0.04445945328245646, -300.0}) {
@@ -90,27 +40,119 @@ TEST(charge_update, zero_sigma_fermi_function) { // NOLINT
   }
 }
 
-// Static Σ only (n_iw = 4096): the charge equals density() and N_k the bare-subtracted Matsubara reference, both
-// up to their tail-fit error (charge: 9e-7, 1.5e-8, 2e-10 for n_iw = 1025, 4096, 16384); with the bands shifted beyond
+// Static Σ only (n_iw = 4096): the charge equals density() (same static split), N_k the bare-subtracted Matsubara
+// reference up to its tail-fit error (9e-7, 1.5e-8, 2e-10 for n_iw = 1025, 4096, 16384); with the bands shifted beyond
 // the mesh cutoff (μ = −300 eV) N_k = 0.
 TEST(charge_update, static_sigma) { // NOLINT
   auto c         = make_charge_update_case(true, false, 4096);
   double mu      = -0.04445945328245646;
   auto N         = charge_density_correction(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
   double n_total = total_charge(c.obe, N);
-  EXPECT_NEAR(n_total, density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), 5e-8);
+  EXPECT_NEAR(n_total, density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), 1e-12);
   EXPECT_LT(max_diff_to_bare_subtracted_density(c, mu, N), 1e-7);
   auto N_empty = charge_density_correction(c.obe, -300.0, c.Sigma_dynamic, c.Sigma_static);
   EXPECT_LT(max_element(abs(N_empty)), 1e-12);
 }
 
 // Static + dynamic Σ (n_iw = 4096), all bands inside the mesh: N_k agrees with the bare-subtracted Matsubara reference,
-// and its charge with density().
+// and its charge with density() (same static split and plain sum).
 TEST(charge_update, dynamic_sigma) { // NOLINT
   auto c         = make_charge_update_case(true, true, 4096);
   double mu      = -0.04445945328245646;
   auto N         = charge_density_correction(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
   double n_total = total_charge(c.obe, N);
-  EXPECT_NEAR(n_total, density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), 5e-8);
+  EXPECT_NEAR(n_total, density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), 1e-12);
   EXPECT_LT(max_diff_to_bare_subtracted_density(c, mu, N), 1e-7);
+}
+
+// density() is Σ_k w Tr f(β(H∞ − μ)) with H∞ = H + P† Σ_static P (dense eigenvalues) for Σ = 0 and static Σ, also on a
+// coarse mesh (n_iw = 64, ω_max ≈ 10 eV) and with every band beyond it (μ = ∓300 eV: all empty / all filled).
+TEST(charge_update, density_static_exact) { // NOLINT
+  for (bool with_static : {false, true}) {
+    auto c = make_charge_update_case(with_static, false, 64);
+    for (double mu : {-0.04445945328245646, -300.0, 300.0}) {
+      double n_ref = dense_reference(c.obe, mu, c.Sigma_dynamic, c.Sigma_static, false).density;
+      EXPECT_NEAR(density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), n_ref, 1e-10) << "with_static " << with_static << ", mu " << mu;
+    }
+  }
+}
+
+// Static + dynamic Σ: density() equals the dense reference Σ w [Tr f(H∞ − μ) + (1/β) Σ_n tr(G − G∞)] (G by inversion)
+// on a coarse and a fine mesh.
+TEST(charge_update, density_dynamic_dense_reference) { // NOLINT
+  for (long n_iw : {64, 1025}) {
+    auto c       = make_charge_update_case(true, true, n_iw);
+    double mu    = -0.04445945328245646;
+    double n_ref = dense_reference(c.obe, mu, c.Sigma_dynamic, c.Sigma_static, false).density;
+    EXPECT_NEAR(density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), n_ref, 1e-11) << "n_iw " << n_iw;
+  }
+}
+
+// Matrix-valued H in a rotated band basis (H' = V† H V, P' = P V): N' = V† N V for charge_density_correction, and the same
+// density() (matrix-valued path), for static and static + dynamic Σ.
+TEST(charge_update, rotated_basis) { // NOLINT
+  for (bool with_dynamic : {false, true}) {
+    auto c         = make_charge_update_case(true, with_dynamic, 256);
+    double mu      = -0.04445945328245646;
+    auto [obe_r, V] = rotated_bands(c.obe);
+    auto N         = charge_density_correction(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+    auto N_r       = charge_density_correction(obe_r, mu, c.Sigma_dynamic, c.Sigma_static);
+    double err     = 0;
+    for (auto k : range(c.obe.H.n_k()))
+      for (auto sigma : range(N.extent(1))) {
+        auto R  = nda::range(c.obe.H.N_nu(sigma, k));
+        auto Vk = nda::matrix<dcomplex>{V(k, R, R)};
+        err     = std::max(err, max_element(abs(nda::matrix<dcomplex>{dagger(Vk) * nda::matrix<dcomplex>{N(k, sigma, R, R)} * Vk} - N_r(k, sigma, R, R))));
+      }
+    EXPECT_LT(err, 1e-12) << "with_dynamic " << with_dynamic;
+    EXPECT_NEAR(density(obe_r, mu, c.Sigma_dynamic, c.Sigma_static), density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static), 1e-12)
+       << "with_dynamic " << with_dynamic;
+  }
+}
+
+// Static Σ (Hartree-Fock): forces() = −∂Ω_HF/∂λ, Ω_HF = −(1/β) Σ w Σ_j ln(1 + e^{−β(e_j − μ)}) with P → P + λ δP, by central
+// differences (h = 1e-4, error O(h²)), and equals the dense formula; on a coarse mesh (n_iw = 64), since nothing is summed.
+TEST(charge_update, forces_static_sigma) { // NOLINT
+  auto c = make_charge_update_case(true, false, 64);
+  add_projector_derivatives(c.obe, 2);
+  double mu = -0.04445945328245646, h = 1e-4;
+  auto F    = forces(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+  auto ref  = dense_reference(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+  for (long d = 0; d < 2; ++d) {
+    double omega_p = dense_reference(displaced(c.obe, d, h), mu, c.Sigma_dynamic, c.Sigma_static, false).omega_trunc;
+    double omega_m = dense_reference(displaced(c.obe, d, -h), mu, c.Sigma_dynamic, c.Sigma_static, false).omega_trunc;
+    std::cout << "static Σ, delta " << d << ": F " << F(d) << ", F − F_fd " << F(d) + (omega_p - omega_m) / (2 * h) << ", F − F_dense "
+              << F(d) - ref.forces(d) << "\n";
+    EXPECT_NEAR(F(d), -(omega_p - omega_m) / (2 * h), 1e-7) << "delta " << d;
+    EXPECT_NEAR(F(d), ref.forces(d), 1e-12) << "delta " << d;
+  }
+}
+
+// Static + dynamic Σ: forces() = −∂Ω_trunc/∂λ by central differences on the same mesh (Ω_trunc: static part exact, the
+// rest summed over the mesh), equals the dense formula, and changes by < 1e-7 from n_iw = 1025 to 4096 (the remainder
+// decays as 1/ω³ for δP P† + P δP† = 0).
+TEST(charge_update, forces_dynamic_sigma) { // NOLINT
+  double mu = -0.04445945328245646, h = 1e-4;
+  auto c    = make_charge_update_case(true, true, 128);
+  add_projector_derivatives(c.obe, 2);
+  auto F   = forces(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+  auto ref = dense_reference(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+  for (long d = 0; d < 2; ++d) {
+    double omega_p = dense_reference(displaced(c.obe, d, h), mu, c.Sigma_dynamic, c.Sigma_static, false).omega_trunc;
+    double omega_m = dense_reference(displaced(c.obe, d, -h), mu, c.Sigma_dynamic, c.Sigma_static, false).omega_trunc;
+    std::cout << "dynamic Σ, n_iw 128, delta " << d << ": F " << F(d) << ", F − F_fd " << F(d) + (omega_p - omega_m) / (2 * h)
+              << ", F − F_dense " << F(d) - ref.forces(d) << "\n";
+    EXPECT_NEAR(F(d), -(omega_p - omega_m) / (2 * h), 1e-7) << "delta " << d;
+    EXPECT_NEAR(F(d), ref.forces(d), 1e-11) << "delta " << d;
+  }
+  auto c1 = make_charge_update_case(true, true, 1025);
+  auto c4 = make_charge_update_case(true, true, 4096);
+  add_projector_derivatives(c1.obe, 2);
+  add_projector_derivatives(c4.obe, 2);
+  auto F1 = forces(c1.obe, mu, c1.Sigma_dynamic, c1.Sigma_static);
+  auto F4 = forces(c4.obe, mu, c4.Sigma_dynamic, c4.Sigma_static);
+  for (long d = 0; d < 2; ++d) {
+    std::cout << "dynamic Σ, delta " << d << ": F(n_iw 1025) − F(n_iw 4096) " << F1(d) - F4(d) << ", F(128) − F(4096) " << F(d) - F4(d) << "\n";
+    EXPECT_NEAR(F1(d), F4(d), 1e-7) << "delta " << d;
+  }
 }
