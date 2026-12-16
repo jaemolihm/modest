@@ -124,9 +124,9 @@ namespace triqs::modest {
     auto n_sigma     = Sigma_dynamic.size2();
     auto n_k         = obe.H.n_k();
     auto const &mesh = Sigma_dynamic(0, 0).mesh();
+    detail::require_full_matsubara_mesh(mesh, "forces");
     double beta      = mesh.beta();
     auto omegas      = mesh | tl::to<std::vector<dcomplex>>();
-    auto Fermi       = [](double x) { return (x > 0 ? exp(-x) / (1 + exp(-x)) : 1 / (1 + exp(x))); };
     auto decomp      = get_struct(Sigma_dynamic).dims(r_all, 0) | tl::to<std::vector>();
     bool dynamic     = detail::detect_active_subspace(Sigma_dynamic, decomp).rank > 0;
 
@@ -138,7 +138,7 @@ namespace triqs::modest {
     mpi::communicator comm = {}; // for now using default comm in MPI
 
 #pragma omp parallel for collapse(2) reduction(gf_sum : remainder) default(none)                                                                    \
-   shared(n_k, comm, n_sigma, n_delta, obe, mu, beta, omegas, Fermi, decomp, dynamic, Sigma_dynamic, Sigma_static, r_all, fermi_k)
+   shared(n_k, comm, n_sigma, n_delta, obe, mu, beta, omegas, decomp, dynamic, Sigma_dynamic, Sigma_static, r_all, fermi_k)
     for (auto k_idx : mpi::chunk(range(n_k), comm)) {
       for (auto sigma : range(n_sigma)) {
         auto w_k     = obe.H.k_weights(k_idx);
@@ -165,18 +165,18 @@ namespace triqs::modest {
 
         // 3. fermi_k(k, σ, δ) = w_k Σ_j f(β(e_j − μ)) v_δj
         for (auto delta_i : range(n_delta))
-          for (auto j : range(N_nu_k)) fermi_k(k_idx, sigma, delta_i) += w_k * Fermi(beta * (e(j) - mu)) * v(delta_i, j);
+          for (auto j : range(N_nu_k)) fermi_k(k_idx, sigma, delta_i) += w_k * detail::fermi(beta * (e(j) - mu)) * v(delta_i, j);
 
         if (!dynamic) continue;
 
-        // 4. remainder(n, δ) += w_k [ tr(G V_δ)(iω_n) − Σ_j v_δj / (iω_n + μ − e_j) ]
+        // 4. remainder(n, δ) += w_k [ tr(G V_δ)(iω_n) − Σ_j D(n, j) v_δj ],  D(n, j) = 1/(iω_n + μ − e_j)
         auto contrib = force_contribution_k_sigma(obe, mu, k_idx, sigma, Sigma_dynamic, Sigma_static);
+        auto D       = nda::matrix<dcomplex>(long(omegas.size()), N_nu_k);
         for (long n = 0; n < long(omegas.size()); ++n)
-          for (auto delta_i : range(n_delta)) {
-            dcomplex tr_G_inf_V = 0;
-            for (auto j : range(N_nu_k)) tr_G_inf_V += v(delta_i, j) / (omegas[n] + mu - e(j));
-            remainder.data()(n, delta_i) += w_k * (contrib.data()(n, delta_i) - tr_G_inf_V);
-          }
+          for (auto j : range(N_nu_k)) D(n, j) = 1.0 / (omegas[n] + mu - e(j));
+        auto D_v = nda::matrix<dcomplex>{D * transpose(v)}; // (n_ω, n_δ)
+        for (long n = 0; n < long(omegas.size()); ++n)
+          for (auto delta_i : range(n_delta)) remainder.data()(n, delta_i) += w_k * (contrib.data()(n, delta_i) - D_v(n, delta_i));
       }
     }
     fermi_k = mpi::all_reduce(fermi_k, comm);

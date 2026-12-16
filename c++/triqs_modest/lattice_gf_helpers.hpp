@@ -43,6 +43,15 @@ namespace triqs::modest::detail {
   // of charge_density_correction, density and forces.
   // ===================================================================================
 
+  /// Fermi function f(x) = 1 / (1 + e^x), without overflow at large |x|.
+  inline double fermi(double x) { return (x > 0 ? exp(-x) / (1 + exp(-x)) : 1 / (1 + exp(x))); }
+
+  /// Throws unless an imfreq mesh holds positive and negative n (plain Matsubara sums of the static split need both).
+  template <typename Mesh> void require_full_matsubara_mesh(Mesh const &mesh, std::string const &caller) {
+    if constexpr (std::is_same_v<Mesh, imfreq>)
+      if (mesh.positive_only()) throw std::runtime_error(caller + ": needs the full Matsubara mesh (positive and negative n)");
+  }
+
   /**
    * @brief Static band-basis Hamiltonian \f$ H^\infty_k = H_k + P_k^\dagger \Sigma_\mathrm{static} P_k \f$ at one (k, σ).
    *
@@ -50,7 +59,7 @@ namespace triqs::modest::detail {
    * the eigenvalues of H∞). Σ_static is upfolded block by block with the embedding decomposition `decomp` (the first
    * dims of get_struct(Σ)), as upfold_self_energy_at_freq does; that helper always adds Σ_dynamic at one frequency,
    * so it cannot give the static part alone. With `diagonal_H`, only the diagonal of H_k is used, matching the
-   * Woodbury path where M₀ = ω + μ − ε_ν(k).
+   * Woodbury path where M₀ = ω + μ − ε_ν(k). Σ_static must be Hermitian: callers diagonalize H∞ with eigh/eigvalsh.
    */
   inline nda::matrix<dcomplex> static_band_hamiltonian(one_body_elements_on_grid const &obe, nda::array<nda::matrix<dcomplex>, 2> const &Sigma_static,
                                                        std::vector<long> const &decomp, long k_idx, long sigma, bool diagonal_H) {
@@ -73,15 +82,14 @@ namespace triqs::modest::detail {
    * @brief \f$ (1/\beta) \sum_n g(i\omega_n) \f$ of a remainder g that decays faster than \f$ 1/\omega \f$.
    *
    * Called by density and forces for the dynamic-Σ remainder X − X∞ of the static split. On an imfreq mesh it is the
-   * plain sum over the full ±n mesh, without tail fit (as in charge_density_correction): a tail fit of the full
-   * lattice quantity is wrong for bands beyond the mesh cutoff. A dlr_imfreq mesh has no plain Matsubara sum; there
-   * TRIQS density() of the DLR fit gives the infinite sum of a g in the DLR basis.
+   * plain sum over the full ±n mesh (require_full_matsubara_mesh), without tail fit (as in charge_density_correction):
+   * a tail fit of the full lattice quantity is wrong for bands beyond the mesh cutoff. On dlr_imfreq: −g(β⁻) of the
+   * DLR fit (TRIQS density()), which equals the symmetric infinite sum since the remainder has no 1/iω tail; accurate
+   * when w_max covers the bands with projector weight.
    */
   template <typename Mesh> dcomplex matsubara_sum_of_remainder(gf<Mesh, scalar_valued> const &g) {
     if constexpr (std::is_same_v<Mesh, imfreq>) {
-      auto const &mesh = g.mesh();
-      if (mesh.positive_only()) throw std::runtime_error("matsubara_sum_of_remainder: needs the full Matsubara mesh (positive and negative n)");
-      return nda::sum(g.data()) / mesh.beta();
+      return nda::sum(g.data()) / g.mesh().beta();
     } else {
       return density(g);
     }

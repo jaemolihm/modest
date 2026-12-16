@@ -347,7 +347,7 @@ mu : {par_1}
 Sigma_dynamic : {par_2}
    Dynamic part of the embedded self-energy.
 Sigma_static : {par_3}
-   Static part of the embedded self-energy.
+   Static part of the embedded self-energy (Hermitian).
 
 Returns
 -------

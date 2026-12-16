@@ -39,7 +39,7 @@ namespace triqs::modest {
    * @param obe One-body elements.
    * @param mu Chemical potential.
    * @param Sigma_dynamic Dynamic part of the embedded self-energy.
-   * @param Sigma_static Static part of the embedded self-energy.
+   * @param Sigma_static Static part of the embedded self-energy (Hermitian).
    * @return Electron density of the lattice Green's function.
    */
   template <typename Mesh>
@@ -47,6 +47,7 @@ namespace triqs::modest {
                  // add magnetic field,
                  block2_gf<Mesh, matrix_valued> const &Sigma_dynamic, nda::array<nda::matrix<dcomplex>, 2> const &Sigma_static) {
 
+    detail::require_full_matsubara_mesh(Sigma_dynamic(0, 0).mesh(), "density");
     if (obe.H.matrix_valued) return density_for_matrix_valued_impl(obe, mu, Sigma_dynamic, Sigma_static);
 
     auto const &mesh   = Sigma_dynamic(0, 0).mesh();
@@ -56,23 +57,22 @@ namespace triqs::modest {
     auto remainder     = gf{mesh};                       // Σ_{k,σ} w_k tr(G_k − G∞_k)(iω_n)
     auto fermi_k       = nda::zeros<double>(n_k, n_sigma); // w_k Σ_j f(β(e_kj − μ)), summed in (k, σ) order below
 
-    // OP : we don't have a Fermi function in TRIQS ??
-    auto Fermi = [](double x) { return (x > 0 ? exp(-x) / (1 + exp(-x)) : 1 / (1 + exp(x))); };
-
     auto omegas  = mesh | tl::to<std::vector<dcomplex>>();
     auto decomp  = get_struct(Sigma_dynamic).dims(r_all, 0) | tl::to<std::vector>();
     bool dynamic = detail::detect_active_subspace(Sigma_dynamic, decomp).rank > 0;
 
     // Σ_total = Σ_dynamic + Σ_static and its active subspace, for the Woodbury trace of G_k (dynamic case only).
-    auto Sigma_total  = detail::make_sigma_total(Sigma_dynamic, Sigma_static);
-    auto active       = detail::detect_active_subspace(Sigma_total, decomp);
+    auto active       = detail::active_subspace_t{};
     auto Sa_per_sigma = std::vector<nda::array<dcomplex, 3>>{};
-    if (dynamic)
+    if (dynamic) {
+      auto Sigma_total = detail::make_sigma_total(Sigma_dynamic, Sigma_static);
+      active           = detail::detect_active_subspace(Sigma_total, decomp);
       for (auto sigma : range(n_sigma)) Sa_per_sigma.push_back(detail::compute_sigma_active(Sigma_total, active, sigma));
+    }
 
     mpi::communicator comm = {};
 #pragma omp parallel for collapse(2) reduction(gf_sum : remainder) default(none)                                                                    \
-   shared(comm, r_all, n_k, n_sigma, obe, mu, beta, Fermi, omegas, decomp, dynamic, Sigma_static, active, Sa_per_sigma, fermi_k)
+   shared(comm, r_all, n_k, n_sigma, obe, mu, beta, omegas, decomp, dynamic, Sigma_static, active, Sa_per_sigma, fermi_k)
     for (auto k_idx : mpi::chunk(range(n_k), comm)) {
       for (auto sigma : range(n_sigma)) {
         auto w_k = obe.H.k_weights(k_idx);
@@ -81,7 +81,7 @@ namespace triqs::modest {
         // 2. Tr f(β(H∞ − μ)) = Σ_j f(β(e_j − μ))
         auto e           = nda::linalg::eigvalsh(detail::static_band_hamiltonian(obe, Sigma_static, decomp, k_idx, sigma, true));
         double fermi_acc = 0;
-        for (auto j : range(e.size())) fermi_acc += Fermi(beta * (e(j) - mu));
+        for (auto j : range(e.size())) fermi_acc += detail::fermi(beta * (e(j) - mu));
         fermi_k(k_idx, sigma) = w_k * fermi_acc;
 
         if (!dynamic) continue;
@@ -132,7 +132,6 @@ namespace triqs::modest {
     auto beta         = mesh.beta();
     auto remainder    = gf{mesh}; // Σ_{k,σ} w_k tr(G_k − G∞_k)(iω_n)
     auto fermi_k      = nda::zeros<double>(obe.H.n_k(), obe.C_space.n_sigma()); // w_k Σ_j f(β(e_kj − μ)), summed in (k, σ) order below
-    auto Fermi        = [](double x) { return (x > 0 ? exp(-x) / (1 + exp(-x)) : 1 / (1 + exp(x))); };
     auto decomp       = get_struct(Sigma_dynamic).dims(r_all, 0) | tl::to<std::vector>();
     bool dynamic      = detail::detect_active_subspace(Sigma_dynamic, decomp).rank > 0;
 
@@ -141,7 +140,7 @@ namespace triqs::modest {
 
     mpi::communicator comm = {};
 #pragma omp parallel for collapse(2) reduction(gf_sum : remainder) default(none)                                                                    \
-   shared(obe, mu, beta, mesh, Fermi, decomp, dynamic, Sigma_static, glatt_at_k, comm, r_all, fermi_k)
+   shared(obe, mu, beta, mesh, decomp, dynamic, Sigma_static, glatt_at_k, comm, r_all, fermi_k)
     for (auto k_idx : mpi::chunk(range(obe.H.n_k()), comm)) {
       for (auto sigma : range(obe.C_space.n_sigma())) {
         auto w_k = obe.H.k_weights(k_idx);
@@ -150,7 +149,7 @@ namespace triqs::modest {
         // 2. Tr f(β(H∞ − μ)) = Σ_j f(β(e_j − μ))
         auto e           = nda::linalg::eigvalsh(detail::static_band_hamiltonian(obe, Sigma_static, decomp, k_idx, sigma, false));
         double fermi_acc = 0;
-        for (auto j : range(e.size())) fermi_acc += Fermi(beta * (e(j) - mu));
+        for (auto j : range(e.size())) fermi_acc += detail::fermi(beta * (e(j) - mu));
         fermi_k(k_idx, sigma) = w_k * fermi_acc;
 
         if (!dynamic) continue;

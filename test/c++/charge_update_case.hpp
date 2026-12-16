@@ -8,18 +8,19 @@
 
 // SrVO3 t2g fixture (bands within −7.3 … 9.9 eV), β = 40: the mesh of n_iw frequencies reaches ω_max = π (2 n_iw) / β
 // (≈ 161 eV for n_iw = 1025).
-struct charge_update_case {
+template <typename Mesh> struct charge_update_case_on {
   one_body_elements_on_grid obe;
-  block2_gf<imfreq, matrix_valued> Sigma_dynamic;
+  block2_gf<Mesh, matrix_valued> Sigma_dynamic;
   nda::array<nda::matrix<dcomplex>, 2> Sigma_static;
 };
+using charge_update_case = charge_update_case_on<imfreq>;
 
 // Embedded Σ of the SrVO3 t2g fixture.  with_static: Σ_static(α, σ) = (0.4 ± 0.2) I + Hermitian off-diagonal part;
 // with_dynamic: Σ_dynamic(α, σ)(iω)_mm = a_m / (iω − b_m) with a_m = 0.3 + 0.1 m, b_m = 0.5 (−1)^(m+σ).
-charge_update_case make_charge_update_case(bool with_static, bool with_dynamic, long n_iw = 1025) {
+// The mesh is an imfreq (make_charge_update_case) or a dlr_imfreq mesh.
+template <typename Mesh> charge_update_case_on<Mesh> make_charge_update_case_on(Mesh const &mesh, bool with_static, bool with_dynamic) {
   auto [target_density, obe] = one_body_elements_from_dft_converter("ref_data/SrVO3-cubic-t2g.ref.h5");
   auto E                     = make_embedding(obe.C_space);
-  auto const mesh            = mesh::imfreq{40.0, statistic_enum::Fermion, n_iw};
   auto Sigma_imps            = E.make_zero_imp_self_energies(mesh);
   auto Sigma_imp_dynamic     = Sigma_imps | stdv::transform([](auto &x) { return x.first; }) | tl::to<std::vector>();
   auto Sigma_imp_static      = Sigma_imps | stdv::transform([](auto &x) { return x.second; }) | tl::to<std::vector>();
@@ -45,6 +46,10 @@ charge_update_case make_charge_update_case(bool with_static, bool with_dynamic, 
     }
   }
   return {std::move(obe), std::move(Sigma_dynamic), std::move(Sigma_static)};
+}
+
+charge_update_case make_charge_update_case(bool with_static, bool with_dynamic, long n_iw = 1025) {
+  return make_charge_update_case_on(mesh::imfreq{40.0, statistic_enum::Fermion, n_iw}, with_static, with_dynamic);
 }
 
 // Σ_k w_k Σ_σ Tr N_k(σ)

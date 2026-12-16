@@ -105,7 +105,7 @@ mu : {par_1}
 Sigma_dynamic : {par_2}
    The dynamic part of the self-energy
 Sigma_static : {par_3}
-   The static part of the self-energy
+   The static part of the self-energy (Hermitian)
 
 Returns
 -------

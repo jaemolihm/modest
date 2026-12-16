@@ -156,3 +156,21 @@ TEST(charge_update, forces_dynamic_sigma) { // NOLINT
     EXPECT_NEAR(F1(d), F4(d), 1e-7) << "delta " << d;
   }
 }
+
+// dlr_imfreq mesh (β = 40, w_max = 100 eV covering the bands, ε = 1e-12): the same static + dynamic Σ gives the density
+// and forces of the n_iw = 4096 imfreq mesh, where the plain sum is converged (forces change by 3.5e-9 from n_iw 1025).
+TEST(charge_update, dlr_mesh) { // NOLINT
+  double mu = -0.04445945328245646;
+  auto c    = make_charge_update_case(true, true, 4096);
+  auto c_dlr =
+     make_charge_update_case_on(mesh::dlr_imfreq{40.0, statistic_enum::Fermion, 100.0, 1e-12}, true, true);
+  add_projector_derivatives(c.obe, 2);
+  add_projector_derivatives(c_dlr.obe, 2);
+  double n     = density(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+  double n_dlr = density(c_dlr.obe, mu, c_dlr.Sigma_dynamic, c_dlr.Sigma_static);
+  auto F       = forces(c.obe, mu, c.Sigma_dynamic, c.Sigma_static);
+  auto F_dlr   = forces(c_dlr.obe, mu, c_dlr.Sigma_dynamic, c_dlr.Sigma_static);
+  std::cout << "dlr: n − n_imfreq " << n_dlr - n << ", F − F_imfreq " << F_dlr(0) - F(0) << " " << F_dlr(1) - F(1) << "\n";
+  EXPECT_NEAR(n_dlr, n, 1e-9);
+  for (long d = 0; d < 2; ++d) EXPECT_NEAR(F_dlr(d), F(d), 1e-7) << "delta " << d;
+}

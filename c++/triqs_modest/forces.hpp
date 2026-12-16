@@ -95,7 +95,7 @@ namespace triqs::modest {
    * @param obe One-body elements (must contain delta_P projector derivatives).
    * @param mu Chemical potential.
    * @param Sigma_dynamic Dynamic part of the embedded self-energy.
-   * @param Sigma_static Static part of the embedded self-energy.
+   * @param Sigma_static Static part of the embedded self-energy (Hermitian).
    * @return Force contributions as array of size [n_delta] where n_delta = n_atoms * 3.
    */
   template <typename Mesh>

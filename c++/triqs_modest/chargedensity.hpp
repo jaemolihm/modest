@@ -28,7 +28,7 @@ namespace triqs::modest {
  * @param obe The one-body elements on the grid
  * @param mu The chemical potential
  * @param Sigma_dynamic The dynamic part of the self-energy
- * @param Sigma_static The static part of the self-energy
+ * @param Sigma_static The static part of the self-energy (Hermitian)
  * @return The charge density correction in the band basis \f$ N_{\nu\nu'}(\mathbf{k}) \f$, indexed (k, σ, ν, ν')
  */
   template <typename Mesh>
@@ -48,7 +48,6 @@ namespace triqs::modest {
     auto const &mesh = Sigma_dynamic(0, 0).mesh();
     if (mesh.positive_only()) throw std::runtime_error("charge_density_correction: needs the full Matsubara mesh (positive and negative n)");
     double beta  = mesh.beta();
-    auto Fermi   = [](double x) { return (x > 0 ? exp(-x) / (1 + exp(-x)) : 1 / (1 + exp(x))); };
     auto omegas  = mesh | tl::to<std::vector<dcomplex>>();
     auto decomp  = get_struct(Sigma_dynamic).dims(r_all, 0) | tl::to<std::vector>();
     bool dynamic = detail::detect_active_subspace(Sigma_dynamic, decomp).rank > 0;
@@ -64,7 +63,7 @@ namespace triqs::modest {
     mpi::communicator comm = {};
 
 #pragma omp parallel for collapse(2) default(none)                                                                                                   \
-   shared(comm, n_k, n_sigma, beta, Fermi, omegas, decomp, dynamic, obe, mu, Sigma_static, active, Sa_per_sigma, glatt_at_k, N_nu_nup_k, r_all)
+   shared(comm, n_k, n_sigma, beta, omegas, decomp, dynamic, obe, mu, Sigma_static, active, Sa_per_sigma, glatt_at_k, N_nu_nup_k, r_all)
     for (auto k_idx : mpi::chunk(range(n_k), comm)) {
       for (auto sigma : range(n_sigma)) {
         auto N_nu_k = obe.H.N_nu(sigma, k_idx);
@@ -77,7 +76,7 @@ namespace triqs::modest {
         // 3. N∞ = U diag(f(e − μ)) U†
         auto Uf = nda::matrix<dcomplex>{U};
         for (auto j : range(N_nu_k))
-          for (auto nu : range(N_nu_k)) Uf(nu, j) *= Fermi(beta * (e(j) - mu));
+          for (auto nu : range(N_nu_k)) Uf(nu, j) *= detail::fermi(beta * (e(j) - mu));
         auto N_k = nda::matrix<dcomplex>{Uf * dagger(U)};
 
         if (dynamic) {
